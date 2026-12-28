@@ -1,0 +1,153 @@
+"""Read-only clarity checks for Chinese manual test cases. Uses only the standard library."""
+import argparse
+import csv
+import io
+import re
+import sys
+from pathlib import Path
+
+FIELDS = {
+    "前置条件": ("前置条件", "前提条件", "前置"),
+    "步骤": ("步骤", "操作步骤", "测试步骤", "执行步骤"),
+    "预期": ("预期", "预期结果", "期望结果", "预期输出"),
+}
+LITERAL = re.compile(r'【[^】]*】|“[^”]*”|「[^」]*」|《[^》]*》|`[^`]*`|"[^"]*"')
+RULES = {
+    "明确分支，写出对应操作和预期": re.compile(r"或者|或是|或许|或|可能|也许|大概|应该|似乎|推测|不一定|大概率|有时|视情况|必要时|任选|任意|酌情|按实际情况|若有则|若可|如有需要|如有必要|如果|若出现|暂定|待确认|预计|一般来说"),
+    "明确数据、数量和操作对象": re.compile(r"待登记地址|待测数据|目标对象|引用对象|保留对象|相关(?:信息|数据|内容|记录)|对应数据|非法值|合法值|错误值|边界值|一些|很多|部分|若干次|若干|适量|等等|以此类推|多次|重复几次|稍后|一段时间|一会儿"),
+    "写明可观察的判定标准": re.compile(r"显示正常|功能正常|操作正常|正常显示|符合预期|结果正确|无异常|无错误|无报错|提示错误(?!码)|提示失败(?!原因)"),
+    "确认斜杠两侧是否为可选动作": re.compile(r"(?:新增|删除|编辑|修改|保存|取消|确定|确认|导入|导出|隐藏|置灰|禁用|成功|失败|通过|拒绝|IPv4|IPv6)\s*[/／]\s*(?:新增|删除|编辑|修改|保存|取消|确定|确认|导入|导出|隐藏|置灰|禁用|成功|失败|通过|拒绝|IPv4|IPv6)"),
+}
+
+
+EXTRA_FIELDS = {
+    "用例标题": ("用例标题", "标题", "用例名称"),
+    "所属模块": ("所属模块", "模块", "模块路径"),
+    "优先级": ("优先级", "用例等级"),
+    "用例类型": ("用例类型", "类型"),
+}
+CASE_TYPES = {"功能测试", "性能测试", "配置相关", "安装部署", "安全相关", "接口测试", "其他"}
+NUMBER = re.compile(r"^(?:步骤|预期)?\s*([0-9]+(?:\.[0-9]+)?)(?:[.、．:：)](?![0-9])|\s+|$)\s*(.*)$")
+
+
+def numbered_lines(value, field):
+    numbers, notes = [], []
+    major = minor = 0
+    for line_no, line in enumerate(value.splitlines(), 1):
+        if not line.strip():
+            continue
+        match = NUMBER.fullmatch(line.strip())
+        if not match:
+            notes.append(f"{field}第{line_no}行缺少可识别编号")
+            continue
+        number, content = match.groups()
+        numbers.append(number)
+        if '.' in number:
+            minor += 1
+            expected = f"{major}.{minor}"
+            if not major or field == '前置条件':
+                notes.append(f"{field}第{line_no}行子编号缺少主项或位置有误")
+        else:
+            major += 1
+            minor = 0
+            expected = str(major)
+        if number != expected:
+            notes.append(f"{field}第{line_no}行编号应为{expected}，实际为{number}")
+        if not content:
+            notes.append(f"{field}第{line_no}行内容为空")
+    if not value.strip():
+        notes.append(f"{field}为空")
+    if field == '步骤' and major > 7:
+        notes.append(f"共{major}个主步骤，复核是否可合并/改用子编号验证清单，仅按业务实质差异拆用例")
+    return numbers, notes
+
+
+def structure_notes(row, columns, seen, index):
+    values = {key: row[col].strip() for key, col in columns.items()}
+    if '用例标题' in values:
+        title = values['用例标题']
+        key = (values.get('所属模块', ''), title)
+        if not title or len(title) > 25:
+            yield f"标题长度{len(title)}，应为1至25字符"
+        if title and key in seen:
+            yield f"与第{seen[key]}条同名，复核是否等价"
+        seen.setdefault(key, index)
+    if '优先级' in values and values['优先级'] not in {'1', '2', '3', '4'}:
+        yield '优先级应为1至4'
+    if '用例类型' in values and values['用例类型'] not in CASE_TYPES:
+        yield '用例类型不在七种枚举中'
+    sequence = {}
+    for field in FIELDS:
+        sequence[field], notes = numbered_lines(values[field], field)
+        yield from notes
+    if sequence['步骤'] != sequence['预期']:
+        yield f"步骤与预期编号不一致 {sequence['步骤']} / {sequence['预期']}"
+
+
+def review(path, structure=False):
+    data = path.read_bytes()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("gbk")
+    reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+    header = [s.strip().rstrip("*").strip() for s in next(reader, [])]
+    columns = {}
+    for field, names in FIELDS.items():
+        matches = [i for i, h in enumerate(header) if h in names]
+        if len(matches) != 1:
+            raise ValueError(f"请检查表头，{field}列应恰有一列")
+        columns[field] = matches[0]
+    title_col = next((i for i, h in enumerate(header) if h in ("用例标题", "标题", "用例名称")), None)
+    if structure:
+        for field, names in EXTRA_FIELDS.items():
+            matches = [i for i, h in enumerate(header) if h in names]
+            if len(matches) > 1:
+                raise ValueError(f"请检查表头，{field}列匹配多列")
+            if matches:
+                columns[field] = matches[0]
+    seen = {}
+    total = hits = 0
+    for row in reader:
+        if not any(s.strip() for s in row):
+            continue
+        total += 1
+        if len(row) != len(header):
+            raise ValueError(f"第{total}条列数与表头不符")
+        title = row[title_col] if title_col is not None else "未提供标题"
+        if structure:
+            for note in structure_notes(row, columns, seen, total):
+                hits += 1
+                print(f"{path.name} | 第{total}条 {title} | {note}")
+        for field in FIELDS:
+            col = columns[field]
+            for line_no, line in enumerate(row[col].splitlines(), 1):
+                prose = LITERAL.sub(" ", line)
+                for reason, pattern in RULES.items():
+                    terms = list(dict.fromkeys(pattern.findall(prose)))
+                    if terms:
+                        hits += 1
+                        print(f"{path.name} | 第{total}条 {title} | {field}第{line_no}行 | {reason} | 命中 {'、'.join(terms)} | {line.strip()}")
+    if total == 0:
+        raise ValueError("文件中没有用例")
+    print(f"{path.name} 共{total}条，发现{hits}处需复核的表述")
+    return int(hits > 0)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="只读扫描用例中的歧义和模糊表述，序号不含表头")
+    parser.add_argument("files", nargs="+", type=Path)
+    parser.add_argument('--structure', action='store_true', help='同时复核编号、标题、优先级和类型')
+    args = parser.parse_args()
+    status = 0
+    for path in args.files:
+        try:
+            status = max(status, review(path, args.structure))
+        except (OSError, ValueError, csv.Error) as exc:
+            print(f"无法检查 {path} — {exc}", file=sys.stderr)
+            status = 2
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())
