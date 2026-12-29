@@ -13,12 +13,23 @@ FIELDS = {
 }
 LITERAL = re.compile(r'【[^】]*】|“[^”]*”|「[^」]*」|《[^》]*》|`[^`]*`|"[^"]*"')
 RULES = {
-    "明确分支，写出对应操作和预期": re.compile(r"或者|或是|或许|或|可能|也许|大概|应该|似乎|推测|不一定|大概率|有时|视情况|必要时|任选|任意|酌情|按实际情况|若有则|若可|如有需要|如有必要|如果|若出现|暂定|待确认|预计|一般来说"),
-    "明确数据、数量和操作对象": re.compile(r"待登记地址|待测数据|目标对象|引用对象|保留对象|相关(?:信息|数据|内容|记录)|对应数据|非法值|合法值|错误值|边界值|一些|很多|部分|若干次|若干|适量|等等|以此类推|多次|重复几次|稍后|一段时间|一会儿"),
-    "写明可观察的判定标准": re.compile(r"显示正常|功能正常|操作正常|正常显示|符合预期|结果正确|无异常|无错误|无报错|提示错误(?!码)|提示失败(?!原因)"),
-    "确认斜杠两侧是否为可选动作": re.compile(r"(?:新增|删除|编辑|修改|保存|取消|确定|确认|导入|导出|隐藏|置灰|禁用|成功|失败|通过|拒绝|IPv4|IPv6)\s*[/／]\s*(?:新增|删除|编辑|修改|保存|取消|确定|确认|导入|导出|隐藏|置灰|禁用|成功|失败|通过|拒绝|IPv4|IPv6)"),
+    "明确分支，写出对应操作和预期": re.compile(
+        r"或者|或是|或许|(?<!异)或(?!非)|可能|也许|大概|应该|似乎|推测|不一定|大概率|有时|视情况|必要时|任选|任意|酌情|按实际情况|若有则|若可|如有需要|如有必要|如果|若出现|暂定|待确认|预计|一般来说"
+    ),
+    "明确数据、数量和操作对象": re.compile(
+        r"待登记地址|待测数据|目标对象|引用对象|保留对象|相关(?:信息|数据|内容|记录)|对应数据|非法值|合法值|错误值|边界值|一些|很多|部分(?!字符)|若干次|若干|适量|等等|以此类推|多次|重复几次|稍后|一段时间|一会儿"
+    ),
+    "写明可观察的判定标准": re.compile(
+        r"显示正常|功能正常|操作正常|正常显示|符合预期|结果正确|无异常|无错误|无报错|提示错误(?!码)|提示失败(?!原因)"
+    ),
+    "确认斜杠两侧是否为可选动作": re.compile(
+        r"(?:新增|删除|编辑|修改|保存|取消|确定|确认|导入|导出|隐藏|置灰|禁用|成功|失败|通过|拒绝|IPv4|IPv6)\s*[/／]\s*(?:新增|删除|编辑|修改|保存|取消|确定|确认|导入|导出|隐藏|置灰|禁用|成功|失败|通过|拒绝|IPv4|IPv6)"
+    ),
 }
 
+TITLE_VERB_PREFIX = re.compile(r"^(?:测试|验证|检查|核对)")
+TITLE_END_PUNCT = re.compile(r"[。！!；;？?]$")
+TITLE_CHECK_SUFFIX = re.compile(r"(?:并|后)?(?:查看|核对|检查)(?:操作|系统|审计)?日志|(?:并|后)查看.{0,6}告警")
 
 EXTRA_FIELDS = {
     "用例标题": ("用例标题", "标题", "用例名称"),
@@ -28,6 +39,15 @@ EXTRA_FIELDS = {
 }
 CASE_TYPES = {"功能测试", "性能测试", "配置相关", "安装部署", "安全相关", "接口测试", "其他"}
 NUMBER = re.compile(r"^(?:步骤|预期)?\s*([0-9]+(?:\.[0-9]+)?)(?:[.、．:：)](?![0-9])|\s+|$)\s*(.*)$")
+
+
+def decode_csv_bytes(data: bytes) -> str:
+    for enc in ("utf-8-sig", "utf-8", "gb18030", "gbk"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    raise ValueError("无法以 utf-8-sig / utf-8 / gb18030 / gbk 解码文件")
 
 
 def numbered_lines(value, field):
@@ -69,6 +89,12 @@ def structure_notes(row, columns, seen, index):
         key = (values.get('所属模块', ''), title)
         if not title or len(title) > 25:
             yield f"标题长度{len(title)}，应为1至25字符"
+        if title and TITLE_VERB_PREFIX.search(title):
+            yield "标题含禁用前缀动词（测试/验证/检查/核对），请复核"
+        if title and TITLE_END_PUNCT.search(title):
+            yield "标题含句末标点，建议去除"
+        if title and TITLE_CHECK_SUFFIX.search(title):
+            yield "标题疑拼接了日志/告警检查动作，请复核是否应写入步骤和预期"
         if title and key in seen:
             yield f"与第{seen[key]}条同名，复核是否等价"
         seen.setdefault(key, index)
@@ -85,11 +111,7 @@ def structure_notes(row, columns, seen, index):
 
 
 def review(path, structure=False):
-    data = path.read_bytes()
-    try:
-        text = data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        text = data.decode("gbk")
+    text = decode_csv_bytes(path.read_bytes())
     reader = csv.reader(io.StringIO(text, newline=""), strict=True)
     header = [s.strip().rstrip("*").strip() for s in next(reader, [])]
     columns = {}
@@ -98,7 +120,10 @@ def review(path, structure=False):
         if len(matches) != 1:
             raise ValueError(f"请检查表头，{field}列应恰有一列")
         columns[field] = matches[0]
-    title_col = next((i for i, h in enumerate(header) if h in ("用例标题", "标题", "用例名称")), None)
+    title_matches = [i for i, h in enumerate(header) if h in EXTRA_FIELDS["用例标题"]]
+    if len(title_matches) > 1:
+        raise ValueError("请检查表头，用例标题列匹配多列")
+    title_col = title_matches[0] if title_matches else None
     if structure:
         for field, names in EXTRA_FIELDS.items():
             matches = [i for i, h in enumerate(header) if h in names]
