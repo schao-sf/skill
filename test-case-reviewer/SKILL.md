@@ -7,7 +7,7 @@ description: 评审手工测试用例、UAT/回归用例、测试套件、需求
 
 把待审用例当作“待验证的测试设计”，不是已经通过的产品结论。目标在于找出会导致执行分歧、判定不一致或高风险漏测的缺陷；无依据不虚构缺陷、不替作者补产品规则。
 
-默认中文、默认只读、先给发现再给建议。用户模板、字段名、编号、术语优先；无约定时沿用同级 `test-case-writer` 的万悟规范。场景聚合、反向去冗余与系统日志覆盖的**唯一权威正文**见 [scenario-and-logs.md](../test-case-writer/references/scenario-and-logs.md)；评审 CSV 时可先跑只读静态预检：`python -I -X utf8 "<skills>/test-case-writer/scripts/check_clarity.py" --structure <file.csv>`（仅提供措辞/结构信号，不代替业务评审）。
+默认中文、默认只读、先给发现再给建议。用户模板、字段名、编号、术语优先；无约定时沿用同级 `test-case-writer` 的万悟规范。场景聚合、合并前三问、启停决策与系统日志覆盖的**唯一权威正文**见 [scenario-and-logs.md](../test-case-writer/references/scenario-and-logs.md)；评审 CSV 时可先跑只读静态预检：`python -I -X utf8 "<skills>/test-case-writer/scripts/check_clarity.py" --structure <file.csv>`（支持换行与 `<br>`，可选 `--separator`；**不检查**语义对齐、场景拆分/过度合并或实际日志覆盖，不能代替业务评审）。
 
 ## 1. 工件、模式与边界
 
@@ -26,7 +26,7 @@ description: 评审手工测试用例、UAT/回归用例、测试套件、需求
 
 1. **先定 oracle，再判对错**：强度顺序为 ①已确认需求/业务规则 → ②验收标准 → ③用户故事/分析说明 → ④经确认的用户手册 → ⑤仅有待审用例本身（最弱，仅证内部一致）。实现代码不是首要 oracle。
 2. **区分事实、推断与缺口**：规则矛盾或判定缺失列“待确认”，不自行猜阈值、状态码、文案、字段或权限人。
-3. **一个业务场景一条用例，多个验证点统一检查**：按 [scenario-and-logs.md](../test-case-writer/references/scenario-and-logs.md) 判定合并与实质差异拆分，禁止把“查日志/告警/列表/数据”另起独立用例。
+3. **一个业务场景一条用例，多个验证点统一检查（禁强行合并）**：按 [scenario-and-logs.md](../test-case-writer/references/scenario-and-logs.md) 的场景判据、启停决策表与**合并前三问**（单一目标 / 失败可定位 / 共享基线与完成标志）判定；任一为“否”不得强行合并，不同拒绝原因/权限/起态/副作用须保留独立用例。
 4. **预期可观察、可判定、有数据支撑**：拒绝“正常/无异常/符合预期”；步骤与预期同号对应。
 5. **覆盖≠数量，评审≠执行**：按测试义务统计覆盖，不计重复行；不声称已运行、已通过或风险已消除。
 6. **问题是发现，不是偏好**：按业务影响排严重度；用例很扎实时直写“评审范围内未发现实质缺陷”，不硬造问题。

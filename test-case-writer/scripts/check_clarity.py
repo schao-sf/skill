@@ -1,4 +1,10 @@
-"""Read-only clarity checks for Chinese manual test cases. Uses only the standard library."""
+"""Read-only clarity and structure checks for Chinese manual test cases.
+
+Uses only the Python standard library. Supports newline- and HTML `<br>`-delimited
+cells (plus optional custom `--separator`). Reports static wording/structure
+candidates only; it does NOT verify semantic step-to-expectation alignment,
+cross-case scenario splitting/over-merging, or actual system-log coverage.
+"""
 import argparse
 import csv
 import io
@@ -12,6 +18,7 @@ FIELDS = {
     "预期": ("预期", "预期结果", "期望结果", "预期输出"),
 }
 LITERAL = re.compile(r'【[^】]*】|“[^”]*”|「[^」]*」|《[^》]*》|`[^`]*`|"[^"]*"')
+BR_TAG = re.compile(r"<br\s*/?>", re.IGNORECASE)
 RULES = {
     "明确分支，写出对应操作和预期": re.compile(
         r"或者|或是|或许|(?<!异)或(?!非)|可能|也许|大概|应该|似乎|推测|不一定|大概率|有时|视情况|必要时|任选|任意|酌情|按实际情况|若有则|若可|如有需要|如有必要|如果|若出现|暂定|待确认|预计|一般来说"
@@ -20,7 +27,7 @@ RULES = {
         r"待登记地址|待测数据|目标对象|引用对象|保留对象|相关(?:信息|数据|内容|记录)|对应数据|非法值|合法值|错误值|边界值|一些|很多|部分(?!字符)|若干次|若干|适量|等等|以此类推|多次|重复几次|稍后|一段时间|一会儿"
     ),
     "写明可观察的判定标准": re.compile(
-        r"显示正常|功能正常|操作正常|正常显示|符合预期|结果正确|无异常|无错误|无报错|提示错误(?!码)|提示失败(?!原因)"
+        r"(?:显示|功能|操作|运行|工作|表现|结果|状态|响应|执行|基本|一切)正常|正常(?:显示|运行|工作|响应|执行|可用)|(?:功能|运行|体验|表现)良好|符合(?:预期|要求)|满足要求|结果正确|无异常|无错误|无报错|没有问题|无问题|提示错误(?!码)|提示失败(?!原因)"
     ),
     "确认斜杠两侧是否为可选动作": re.compile(
         r"(?:新增|删除|编辑|修改|保存|取消|确定|确认|导入|导出|隐藏|置灰|禁用|成功|失败|通过|拒绝|IPv4|IPv6)\s*[/／]\s*(?:新增|删除|编辑|修改|保存|取消|确定|确认|导入|导出|隐藏|置灰|禁用|成功|失败|通过|拒绝|IPv4|IPv6)"
@@ -50,13 +57,23 @@ def decode_csv_bytes(data: bytes) -> str:
     raise ValueError("无法以 utf-8-sig / utf-8 / gb18030 / gbk 解码文件")
 
 
-def numbered_lines(value, field):
+def split_cell_lines(value: str, extra_sep_re=None):
+    """Normalize `<br>` tags, CRLF/CR/LF newlines, and optional custom separator into logical lines."""
+    normalized = BR_TAG.sub("\n", value)
+    if extra_sep_re is not None:
+        normalized = extra_sep_re.sub("\n", normalized)
+    return normalized.splitlines()
+
+
+def numbered_lines(value, field, extra_sep_re=None):
     numbers, notes = [], []
     major = minor = 0
-    for line_no, line in enumerate(value.splitlines(), 1):
-        if not line.strip():
+    lines = split_cell_lines(value, extra_sep_re)
+    for line_no, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if not stripped:
             continue
-        match = NUMBER.fullmatch(line.strip())
+        match = NUMBER.fullmatch(stripped)
         if not match:
             notes.append(f"{field}第{line_no}行缺少可识别编号")
             continue
@@ -75,14 +92,14 @@ def numbered_lines(value, field):
             notes.append(f"{field}第{line_no}行编号应为{expected}，实际为{number}")
         if not content:
             notes.append(f"{field}第{line_no}行内容为空")
-    if not value.strip():
+    if not any(ln.strip() for ln in lines):
         notes.append(f"{field}为空")
     if field == '步骤' and major > 7:
         notes.append(f"共{major}个主步骤，复核是否可合并/改用子编号验证清单，仅按业务实质差异拆用例")
     return numbers, notes
 
 
-def structure_notes(row, columns, seen, index):
+def structure_notes(row, columns, seen, index, extra_sep_re=None):
     values = {key: row[col].strip() for key, col in columns.items()}
     if '用例标题' in values:
         title = values['用例标题']
@@ -104,13 +121,13 @@ def structure_notes(row, columns, seen, index):
         yield '用例类型不在七种枚举中'
     sequence = {}
     for field in FIELDS:
-        sequence[field], notes = numbered_lines(values[field], field)
+        sequence[field], notes = numbered_lines(values[field], field, extra_sep_re)
         yield from notes
     if sequence['步骤'] != sequence['预期']:
         yield f"步骤与预期编号不一致 {sequence['步骤']} / {sequence['预期']}"
 
 
-def review(path, structure=False):
+def review(path, structure=False, extra_sep_re=None):
     text = decode_csv_bytes(path.read_bytes())
     reader = csv.reader(io.StringIO(text, newline=""), strict=True)
     header = [s.strip().rstrip("*").strip() for s in next(reader, [])]
@@ -141,12 +158,12 @@ def review(path, structure=False):
             raise ValueError(f"第{total}条列数与表头不符")
         title = row[title_col] if title_col is not None else "未提供标题"
         if structure:
-            for note in structure_notes(row, columns, seen, total):
+            for note in structure_notes(row, columns, seen, total, extra_sep_re):
                 hits += 1
                 print(f"{path.name} | 第{total}条 {title} | {note}")
         for field in FIELDS:
             col = columns[field]
-            for line_no, line in enumerate(row[col].splitlines(), 1):
+            for line_no, line in enumerate(split_cell_lines(row[col], extra_sep_re), 1):
                 prose = LITERAL.sub(" ", line)
                 for reason, pattern in RULES.items():
                     terms = list(dict.fromkeys(pattern.findall(prose)))
@@ -155,19 +172,32 @@ def review(path, structure=False):
                         print(f"{path.name} | 第{total}条 {title} | {field}第{line_no}行 | {reason} | 命中 {'、'.join(terms)} | {line.strip()}")
     if total == 0:
         raise ValueError("文件中没有用例")
-    print(f"{path.name} 共{total}条，发现{hits}处需复核的表述")
+    print(f"{path.name} 共{total}条，发现{hits}处静态候选（未检查语义对齐、场景拆分或日志覆盖）")
     return int(hits > 0)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="只读扫描用例中的歧义和模糊表述，序号不含表头")
+    parser = argparse.ArgumentParser(
+        description="只读扫描 CSV 用例中的歧义、弱预期及结构编号；默认按换行和 <br> 拆分单元格（序号不含表头）。"
+        "注：不检查步骤与预期语义是否对应、业务场景拆分/过度合并或实际系统日志覆盖。"
+    )
     parser.add_argument("files", nargs="+", type=Path)
     parser.add_argument('--structure', action='store_true', help='同时复核编号、标题、优先级和类型')
+    parser.add_argument(
+        '--separator',
+        default=None,
+        help='可选的额外单元格分隔符正则（默认仅按换行与 <br>/<br/> 拆分，如需按分号拆分可传 ";|；"）',
+    )
     args = parser.parse_args()
+    try:
+        extra_sep_re = re.compile(args.separator) if args.separator else None
+    except re.error as exc:
+        print(f"无效的 --separator 正则：{exc}", file=sys.stderr)
+        return 2
     status = 0
     for path in args.files:
         try:
-            status = max(status, review(path, args.structure))
+            status = max(status, review(path, args.structure, extra_sep_re))
         except (OSError, ValueError, csv.Error) as exc:
             print(f"无法检查 {path} — {exc}", file=sys.stderr)
             status = 2
