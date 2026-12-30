@@ -24,15 +24,28 @@ RULES = {
         r"或者|或是|或许|(?<!异)或(?!非)|可能|也许|大概|应该|似乎|推测|不一定|大概率|有时|视情况|必要时|任选|任意|酌情|按实际情况|若有则|若可|如有需要|如有必要|如果|若出现|暂定|待确认|预计|一般来说"
     ),
     "明确数据、数量和操作对象": re.compile(
-        r"待登记地址|待测数据|目标对象|引用对象|保留对象|相关(?:信息|数据|内容|记录)|对应数据|非法值|合法值|错误值|边界值|一些|很多|部分(?!字符)|若干次|若干|适量|等等|以此类推|多次|重复几次|稍后|一段时间|一会儿"
+        r"待登记地址|待测数据|引用对象|保留对象|相关(?:信息|数据|内容|记录)|对应数据|非法值|合法值|错误值|边界值|一些|很多|部分(?!字符|选中|未选|勾选)|若干次|若干|适量|等等|以此类推|多次|重复几次|稍后|一段时间|一会儿"
     ),
     "写明可观察的判定标准": re.compile(
         r"(?:显示|功能|操作|运行|工作|表现|结果|状态|响应|执行|基本|一切)正常|正常(?:显示|运行|工作|响应|执行|可用)|(?:功能|运行|体验|表现)良好|符合(?:预期|要求)|满足要求|结果正确|无异常|无错误|无报错|没有问题|无问题|提示错误(?!码)|提示失败(?!原因)"
+    ),
+    "使用用户场景语言，避免开发实现术语": re.compile(
+        r"回显|落库|入库|前端渲染|页面渲染|前端校验|后端校验|服务端校验|服务端拦截|组件置脏|\bDOM\b"
     ),
     "确认斜杠两侧是否为可选动作": re.compile(
         r"(?:新增|删除|编辑|修改|保存|取消|确定|确认|导入|导出|隐藏|置灰|禁用|成功|失败|通过|拒绝|IPv4|IPv6)\s*[/／]\s*(?:新增|删除|编辑|修改|保存|取消|确定|确认|导入|导出|隐藏|置灰|禁用|成功|失败|通过|拒绝|IPv4|IPv6)"
     ),
 }
+NON_API_DEV_JARGON = re.compile(r"持久化|调接口|接口返回|接口报错|传参|幂等")
+STEP_CHECK_VERB = re.compile(
+    r"检查|核对|查看|观察|确认(?:是否|有无|弹窗|弹框|提示|状态|结果|展示|显示|列表|日志|告警|生效|移除|恢复|变化|数量|内容|文件)"
+)
+EXPECT_ACTION_REPEAT = re.compile(
+    r"^(?:在[^，。；]{1,15})?(?:点击|输入|填入|填写|进入|打开|选择|勾选|切换|刷新)[^，。；]{0,25}后[，,、\s]|(?:重新|再次)(?:进入|打开)[^，。；]{0,15}页面后"
+)
+PRECOND_PROCEDURAL = re.compile(
+    r"(?:^|[，,；;\s])先(?:新建|创建|新增|添加|删除|修改|编辑|配置|点击|进入|打开|登录并)|(?:执行完?|运行完?|依赖|参见|同)用例\s*[A-Za-z0-9_-]*"
+)
 
 TITLE_VERB_PREFIX = re.compile(r"^(?:测试|验证|检查|核对)")
 TITLE_END_PUNCT = re.compile(r"[。！!；;？?]$")
@@ -67,6 +80,9 @@ def split_cell_lines(value: str, extra_sep_re=None):
 
 def numbered_lines(value, field, extra_sep_re=None):
     numbers, notes = [], []
+    parsed_items = []
+    child_counts = {}
+    parent_has_check = {}
     major = minor = 0
     lines = split_cell_lines(value, extra_sep_re)
     for line_no, line in enumerate(lines, 1):
@@ -84,14 +100,56 @@ def numbered_lines(value, field, extra_sep_re=None):
             expected = f"{major}.{minor}"
             if not major or field == '前置条件':
                 notes.append(f"{field}第{line_no}行子编号缺少主项或位置有误")
+            else:
+                child_counts[str(major)] = child_counts.get(str(major), 0) + 1
+            major_key = str(major)
+            is_sub = True
         else:
             major += 1
             minor = 0
             expected = str(major)
+            major_key = str(major)
+            is_sub = False
         if number != expected:
             notes.append(f"{field}第{line_no}行编号应为{expected}，实际为{number}")
         if not content:
             notes.append(f"{field}第{line_no}行内容为空")
+        prose_content = LITERAL.sub(" ", content) if content else ""
+        has_check = bool(content and STEP_CHECK_VERB.search(prose_content))
+        if not is_sub:
+            parent_has_check[major_key] = has_check
+        parsed_items.append((line_no, number, major_key, is_sub, content, prose_content, has_check))
+
+    if field == "步骤":
+        for maj_k, cnt in child_counts.items():
+            if cnt == 1:
+                notes.append(f"步骤{maj_k}仅含单个子编号{maj_k}.1，无多变体分支时建议直接合并入主步骤{maj_k}")
+
+    for line_no, number, major_key, is_sub, content, prose_content, has_check in parsed_items:
+        if not content:
+            continue
+        if field == "前置条件":
+            if PRECOND_PROCEDURAL.search(prose_content):
+                notes.append(
+                    f"前置条件第{line_no}行疑似包含操作动作或跨用例依赖（如“先新建/执行用例…”），应改为静态现状条件并保持用例独立"
+                )
+        elif field == "步骤":
+            if not is_sub:
+                if child_counts.get(major_key, 0) == 0 and not has_check:
+                    notes.append(
+                        f"步骤第{line_no}行未见明确检查内容（如“检查…”），请复核是否符合“操作动作+检查内容”或合并无独立验证目的的前置操作"
+                    )
+            else:
+                if not has_check and not parent_has_check.get(major_key, False):
+                    notes.append(
+                        f"步骤第{line_no}行（子步骤{number}）及其父步骤{major_key}均未见明确检查内容（如“检查…”），请在父步骤或各子步骤补齐检查目的"
+                    )
+        elif field == "预期":
+            if EXPECT_ACTION_REPEAT.search(content):
+                notes.append(
+                    f"预期第{line_no}行疑似重复描述操作过程（如“点击/进入…后”），建议直接写业务状态变化与结果"
+                )
+
     if not any(ln.strip() for ln in lines):
         notes.append(f"{field}为空")
     if field == '步骤' and major > 7:
@@ -148,6 +206,8 @@ def review(path, structure=False, extra_sep_re=None):
                 raise ValueError(f"请检查表头，{field}列匹配多列")
             if matches:
                 columns[field] = matches[0]
+    type_matches = [i for i, h in enumerate(header) if h in EXTRA_FIELDS["用例类型"]]
+    type_col = type_matches[0] if len(type_matches) == 1 else None
     seen = {}
     total = hits = 0
     for row in reader:
@@ -157,6 +217,7 @@ def review(path, structure=False, extra_sep_re=None):
         if len(row) != len(header):
             raise ValueError(f"第{total}条列数与表头不符")
         title = row[title_col] if title_col is not None else "未提供标题"
+        case_type = row[type_col].strip() if type_col is not None else ""
         if structure:
             for note in structure_notes(row, columns, seen, total, extra_sep_re):
                 hits += 1
@@ -170,6 +231,13 @@ def review(path, structure=False, extra_sep_re=None):
                     if terms:
                         hits += 1
                         print(f"{path.name} | 第{total}条 {title} | {field}第{line_no}行 | {reason} | 命中 {'、'.join(terms)} | {line.strip()}")
+                if case_type != "接口测试":
+                    api_terms = list(dict.fromkeys(NON_API_DEV_JARGON.findall(prose)))
+                    if api_terms:
+                        hits += 1
+                        print(
+                            f"{path.name} | 第{total}条 {title} | {field}第{line_no}行 | 使用用户场景语言，避免开发实现术语 | 命中 {'、'.join(api_terms)} | {line.strip()}"
+                        )
     if total == 0:
         raise ValueError("文件中没有用例")
     print(f"{path.name} 共{total}条，发现{hits}处静态候选（未检查语义对齐、场景拆分或日志覆盖）")
