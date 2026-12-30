@@ -65,4 +65,4 @@ await team_task_update({
 
 ## 跨宿主
 
-`<skills 根目录>/`（例如 `~/.agents/skills/`）是共用的扫描目录，其他宿主不一定有 DSH 的 `subagent`、`team_task_*` 或路由字段。缺 `subagent` 时不要声称已委派、不要运行自编 HTTP/SSE 替代调度，直接向用户说明并询问是否由当前模型自己执行（或换支持委派的宿主）。缺 Team 任务板但能用 `subagent` 时照常单 Worker 工作，不伪造任务记录。
+`<skills 根目录>/`（例如 `~/.agents/skills/`） 是共用的扫描目录，其他宿主不一定有 DSH 的 `subagent`、`team_task_*` 或路由字段。缺 `subagent` 时不要声称已委派、不要运行自编 HTTP/SSE 替代调度，直接向用户说明并询问是否由当前模型自己执行（或换支持委派的宿主）。缺 Team 任务板但能用 `subagent` 时照常单 Worker 工作，不伪造任务记录。

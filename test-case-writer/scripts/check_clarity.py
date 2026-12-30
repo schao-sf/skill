@@ -37,19 +37,34 @@ RULES = {
     ),
 }
 NON_API_DEV_JARGON = re.compile(r"持久化|调接口|接口返回|接口报错|传参|幂等")
+NEG_OR_CLAUSE = re.compile(r"(?:未|不|无|非|禁止|不得|无法|不能|均未|均不)[^，。；]{1,14}?或[^，。；]{1,10}")
 STEP_CHECK_VERB = re.compile(
     r"检查|核对|查看|观察|确认(?:是否|有无|弹窗|弹框|提示|状态|结果|展示|显示|列表|日志|告警|生效|移除|恢复|变化|数量|内容|文件)"
 )
 EXPECT_ACTION_REPEAT = re.compile(
-    r"^(?:在[^，。；]{1,15})?(?:点击|输入|填入|填写|进入|打开|选择|勾选|切换|刷新)[^，。；]{0,25}后[，,、\s]|(?:重新|再次)(?:进入|打开)[^，。；]{0,15}页面后"
+    r"(?:^|[。；;！!]\s*)(?:在[^，。；]{1,15}|[\u4e00-\u9fffA-Za-z0-9]{1,8})?(?:点击|输入|填入|填写|进入|打开|选择|勾选|切换|刷新)(?:\s*【[^】]{1,20}】|[^，。；]{0,22})后[，,、\s]"
+    r"|(?:重新|再次)(?:进入|打开)[^，。；]{0,15}页面后"
+)
+STATIC_UI_NOISE_IN_EXPECT = re.compile(
+    r"(?:显示|展示|进入|切换至?)\s*【[^】]{1,20}】[^。；;，,]{0,6}[，,、]\s*(?:可|支持)(?:选择|设置|输入|填写|配置|勾选)"
 )
 PRECOND_PROCEDURAL = re.compile(
     r"(?:^|[，,；;\s])先(?:新建|创建|新增|添加|删除|修改|编辑|配置|点击|进入|打开|登录并)|(?:执行完?|运行完?|依赖|参见|同)用例\s*[A-Za-z0-9_-]*"
+)
+PRECOND_HARDCODED_ENV = re.compile(
+    r"(?:管理员|操作员|用户)?账号为\s*[A-Za-z0-9_-]{2,}"
+    r"|IP(?:地址)?(?:分别)?为\s*(?:\d{1,3}\.){3}\d{1,3}"
+    r"|[\u4e00-\u9fff]{2,8}(?:支行|分行)下?有\s*\d+\s*台"
 )
 PSEUDO_WIZARD_STEP = re.compile(
     r"点击\s*(?:【(?:下一步|上一步|新增[^】]*|新建[^】]*|创建[^】]*|编辑[^】]*|修改[^】]*)】|(?:下一步|上一步))"
     r"\s*[，,、]?\s*(?:查看|检查|观察)(?:当前)?(?:页面|界面|窗口|弹窗|弹框)(?:的)?(?:显示|展示|跳转|内容|情况)?\s*[。.；;]?$"
 )
+MERGED_WIZARD_NAV_CLUTTER = re.compile(
+    r"点击\s*【下一步】.*点击\s*【(?:保存|提交|确定|确认|完成)[^】]*】"
+)
+VALID_PRIORITIES = {"1", "2", "3", "4", "P1", "P2", "P3", "P4"}
+MAX_STEP_CHARS = 180
 
 TITLE_VERB_PREFIX = re.compile(r"^(?:测试|验证|检查|核对)")
 TITLE_END_PUNCT = re.compile(r"[。！!；;？?]$")
@@ -137,10 +152,22 @@ def numbered_lines(value, field, extra_sep_re=None):
                 notes.append(
                     f"前置条件第{line_no}行疑似包含操作动作或跨用例依赖（如“先新建/执行用例…”），应改为静态现状条件并保持用例独立"
                 )
+            if PRECOND_HARDCODED_ENV.search(prose_content):
+                notes.append(
+                    f"前置条件第{line_no}行疑似写死无关具体账号/固定IP/支行数量，若非特定规则或网段边界验证，请抽象为权限与数据特征"
+                )
         elif field == "步骤":
+            if len(content) > MAX_STEP_CHARS:
+                notes.append(
+                    f"步骤第{line_no}行过长（{len(content)}字），请复核是否可省去默认项复读与翻页词，或按独立业务阶段拆步"
+                )
             if PSEUDO_WIZARD_STEP.search(content):
                 notes.append(
                     f"步骤第{line_no}行疑似将向导切换/打开弹窗拆为“查看页面显示”过渡伪检查步；若非专门测试弹窗默认值或向导拦截，请将分步填写合并至【保存/提交】步骤"
+                )
+            if MERGED_WIZARD_NAV_CLUTTER.search(content):
+                notes.append(
+                    f"步骤第{line_no}行已合并至最终保存/提交，建议省去中间翻页词（如“点击【下一步】”）及中途静态列表查看，按业务配置意图精简步骤"
                 )
             if not is_sub:
                 if child_counts.get(major_key, 0) == 0 and not has_check:
@@ -155,7 +182,11 @@ def numbered_lines(value, field, extra_sep_re=None):
         elif field == "预期":
             if EXPECT_ACTION_REPEAT.search(content):
                 notes.append(
-                    f"预期第{line_no}行疑似重复描述操作过程（如“点击/进入…后”），建议直接写业务状态变化与结果"
+                    f"预期第{line_no}行疑似重复描述操作过程（如“点击/选择…后”），建议直接写业务状态变化与结果"
+                )
+            if STATIC_UI_NOISE_IN_EXPECT.search(content):
+                notes.append(
+                    f"预期第{line_no}行疑似含过渡页静态控件罗列（如“显示【…】，可选择/可设置…”），合并步骤后应删去中间页展示描述，仅保留本步终态业务结果"
                 )
 
     if not any(ln.strip() for ln in lines):
@@ -181,8 +212,8 @@ def structure_notes(row, columns, seen, index, extra_sep_re=None):
         if title and key in seen:
             yield f"与第{seen[key]}条同名，复核是否等价"
         seen.setdefault(key, index)
-    if '优先级' in values and values['优先级'] not in {'1', '2', '3', '4'}:
-        yield '优先级应为1至4'
+    if '优先级' in values and values['优先级'].upper() not in VALID_PRIORITIES:
+        yield '优先级应为1至4（或P1至P4）'
     if '用例类型' in values and values['用例类型'] not in CASE_TYPES:
         yield '用例类型不在七种枚举中'
     sequence = {}
@@ -235,7 +266,8 @@ def review(path, structure=False, extra_sep_re=None):
             for line_no, line in enumerate(split_cell_lines(row[col], extra_sep_re), 1):
                 prose = LITERAL.sub(" ", line)
                 for reason, pattern in RULES.items():
-                    terms = list(dict.fromkeys(pattern.findall(prose)))
+                    scan_text = NEG_OR_CLAUSE.sub(" ", prose) if reason == "明确分支，写出对应操作和预期" else prose
+                    terms = list(dict.fromkeys(pattern.findall(scan_text)))
                     if terms:
                         hits += 1
                         print(f"{path.name} | 第{total}条 {title} | {field}第{line_no}行 | {reason} | 命中 {'、'.join(terms)} | {line.strip()}")

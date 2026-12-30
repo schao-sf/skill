@@ -61,7 +61,7 @@ def check_skill_integrity():
     assert evals_path.exists(), "Missing evals/evals.json"
     evals_data = json.loads(evals_path.read_text(encoding="utf-8"))
     assert evals_data.get("skill_name") == "test-case-writer"
-    assert len(evals_data.get("evals", [])) >= 4
+    assert len(evals_data.get("evals", [])) >= 5
     for ev in evals_data["evals"]:
         assert ev.get("id") and ev.get("prompt") and ev.get("expectations")
         for rel_file in ev.get("files", []):
@@ -278,6 +278,126 @@ def run_csv_suite():
                 ]
             ],
             0,
+        )
+
+        # Concatenated wizard transition expectations (`显示【XX】，可选择…` + mid-sentence `选择【XX】后，`) -> FAIL
+        check(
+            [
+                [
+                    "测绘任务",
+                    "合并步骤后机械拼接旧预期检测",
+                    "1、存在可用网段与在线探针。",
+                    "1. 点击【新增】填写名称并点击【下一步】，选择网段并点击【保存】，查看任务列表。",
+                    "1. 显示【测绘信息】，可选择网段、台账及探针。 组织架构选择【深圳分行】后，网段列表仅显示该分行网段。 列表新增1条任务。",
+                    "1",
+                    "功能测试",
+                ]
+            ],
+            1,
+            "过渡页静态控件罗列",
+        )
+        check(
+            [
+                [
+                    "测绘任务",
+                    "预期句中操作复述检测",
+                    "1、存在可用网段与在线探针。",
+                    "1. 点击【新增】填写配置并点击【保存】，检查任务列表。",
+                    "1. 保存成功。 组织架构选择【深圳分行】后，列表仅显示该分行数据。",
+                    "2",
+                    "功能测试",
+                ]
+            ],
+            1,
+            "疑似重复描述操作过程",
+        )
+        check(
+            [
+                [
+                    "测绘任务",
+                    "合并步骤残留翻页词检测",
+                    "1、存在可用网段与在线探针。",
+                    "1. 点击【新增】填写基本信息，点击【下一步】，勾选网段与探针，点击【保存】，查看任务列表。",
+                    "1. 列表新增1条已启用的测绘任务。",
+                    "2",
+                    "功能测试",
+                ]
+            ],
+            1,
+            "省去中间翻页词",
+        )
+
+        # Negative conjunction `或` must NOT false-positive; ambiguous branching `或` MUST still trigger
+        check(
+            [
+                [
+                    "网段管理",
+                    "删除未关联任务或白名单的网段",
+                    "1、存在至少1条未关联任务或白名单的网段（记为网段A）。",
+                    "1. 在【网段管理】定位网段A点击【删除】并确认，检查列表移除结果。",
+                    "1. 网段A从列表移除，且无法新增或编辑已删除记录。",
+                    "P2",
+                    "功能测试",
+                ]
+            ],
+            0,
+        )
+        check(
+            [
+                [
+                    "网段管理",
+                    "模糊分支仍须拦截",
+                    "1、存在至少1条网段。",
+                    "1. 选择网段或输入名称点击【删除】并确认，检查列表移除结果。",
+                    "1. 目标网段从列表移除。",
+                    "2",
+                    "功能测试",
+                ]
+            ],
+            1,
+            "明确分支",
+        )
+
+        # Broadened static UI noise (`展示【…】页签，支持选择…`) -> FAIL
+        check(
+            [
+                [
+                    "测绘任务",
+                    "泛化静态控件罗列检测",
+                    "1、存在可用网段与在线探针。",
+                    "1. 点击【新增】填写配置并点击【保存】，检查任务列表。",
+                    "1. 展示【测绘信息】页签，支持选择网段和探针。列表新增1条任务。",
+                    "2",
+                    "功能测试",
+                ]
+            ],
+            1,
+            "过渡页静态控件罗列",
+        )
+
+        # Hardcoded account / IP / branch count in preconditions -> FAIL
+        check(
+            [mutate(2, "1、管理员账号为hq01，操作终端IP为10.18.1.20。")],
+            1,
+            "疑似写死无关具体账号/固定IP/支行数量",
+        )
+
+        # Run-on bloated step (>180 chars) -> FAIL
+        long_step = "1. 进入【任务中心】点击【新增】，" + "配置参数项A、" * 28 + "点击【保存】，检查任务列表。"
+        check(
+            [
+                [
+                    "任务中心",
+                    "超长单步预警检测",
+                    "1、管理员具有新增任务权限。",
+                    long_step,
+                    "1. 任务列表新增1条任务。",
+                    "2",
+                    "功能测试",
+                ]
+            ],
+            1,
+            "过长",
         )
 
     return count

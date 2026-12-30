@@ -25,6 +25,9 @@ LITERAL = re.compile(r'【[^】]*】|“[^”]*”|「[^」]*」|《[^》]*》|`
 DEV_JARGON = re.compile(
     r"回显|落库|入库|持久化|前端渲染|页面渲染|前端校验|后端校验|服务端校验|服务端拦截|调接口|组件置脏|\bDOM\b"
 )
+STATIC_UI_CONCAT_NOISE = re.compile(
+    r"(?:显示|展示|进入|切换至?)\s*【[^】]{1,20}】[^。；;，,]{0,6}[，,、]\s*(?:可|支持)(?:选择|设置|输入|填写|配置|勾选)"
+)
 TITLE_VERB_PREFIX = re.compile(r"^(?:测试|验证|检查|核对)")
 TITLE_TAG_NOISE = re.compile(r"\[P[1-4]\]|\bTC-\d+\b|\bBL-\d+\b|[。！!；;？?]$")
 TITLE_CHECK_SUFFIX = re.compile(
@@ -105,6 +108,13 @@ def main():
         "check": "零开发专业术语（无回显/落库/入库/持久化/渲染/前后端校验/调接口）",
         "passed": len(jargon_hits) == 0,
         "evidence": "0 处开发术语" if not jargon_hits else f"命中: {jargon_hits}",
+    })
+
+    ui_noise_hits = list(dict.fromkeys(STATIC_UI_CONCAT_NOISE.findall(text)))
+    checks.append({
+        "check": "无过渡页静态控件拼接噪音（无“显示/展示【…】，可/支持选择/设置…”）",
+        "passed": len(ui_noise_hits) == 0,
+        "evidence": "0 处静态控件拼接噪音" if not ui_noise_hits else f"命中: {ui_noise_hits}",
     })
 
     if args.forbid_terms.strip():

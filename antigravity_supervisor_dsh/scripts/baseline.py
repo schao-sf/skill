@@ -474,7 +474,7 @@ def check(
     return result
 
 
-def _parse_cli(args: list[str]) -> tuple[str, str, str, frozenset[str], bool]:
+def _parse_cli(args: list[str]) -> tuple[str, str, str, frozenset[str], bool, bool]:
     if len(args) < 3 or args[0] not in ("capture", "check"):
         raise BaselineError("usage")
     command, target, snapshot = args[0], args[1], args[2]
@@ -482,11 +482,15 @@ def _parse_cli(args: list[str]) -> tuple[str, str, str, frozenset[str], bool]:
         raise BaselineError("usage")
     excluded_dirs: set[str] = set()
     exclude_caches = False
+    compact = False
     idx = 3
     while idx < len(args):
         tok = args[idx]
         if tok == "--exclude-caches":
             exclude_caches = True
+            idx += 1
+        elif tok == "--compact":
+            compact = True
             idx += 1
         elif tok == "--exclude-dir":
             if idx + 1 >= len(args) or not _is_valid_dir_token(args[idx + 1]) or _is_git_name(args[idx + 1]):
@@ -495,11 +499,51 @@ def _parse_cli(args: list[str]) -> tuple[str, str, str, frozenset[str], bool]:
             idx += 2
         else:
             raise BaselineError("usage")
-    return command, target, snapshot, frozenset(excluded_dirs), exclude_caches
+    return command, target, snapshot, frozenset(excluded_dirs), exclude_caches, compact
 
 
-def _emit(payload: dict[str, Any]) -> bool:
-    text = json.dumps(payload, ensure_ascii=True, separators=(",", ":")) + chr(10)
+def _emit(payload: dict[str, Any], *, compact: bool = False) -> bool:
+    if not compact:
+        text = json.dumps(payload, ensure_ascii=True, separators=(",", ":")) + chr(10)
+    else:
+        if not payload.get("ok"):
+            err = payload.get("error", "error")
+            path = payload.get("path")
+            head = f"error command={payload.get('command', 'usage')} err={err}"
+            if path is not None:
+                head += f" path={path}"
+            text = head + chr(10)
+        elif payload.get("command") == "capture":
+            parts = [
+                "captured",
+                f"entries={payload.get('entries', 0)}",
+                f"links={payload.get('links', 0)}",
+            ]
+            if payload.get("excludeCaches"):
+                parts.append("caches=excluded")
+            if payload.get("excludedDirs"):
+                parts.append("excluded=" + ",".join(payload["excludedDirs"]))
+            text = " ".join(parts) + chr(10)
+        else:
+            added = payload.get("added") or []
+            removed = payload.get("removed") or []
+            modified = payload.get("modified") or []
+            if not payload.get("changed"):
+                parts = ["clean"]
+                if payload.get("excludeCaches"):
+                    parts.append("caches=excluded")
+                if payload.get("excludedDirs"):
+                    parts.append("excluded=" + ",".join(payload["excludedDirs"]))
+                text = " ".join(parts) + chr(10)
+            else:
+                lines = [f"changed added={len(added)} modified={len(modified)} removed={len(removed)}"]
+                for rel in added:
+                    lines.append(f"+ {rel}")
+                for rel in modified:
+                    lines.append(f"M {rel}")
+                for rel in removed:
+                    lines.append(f"- {rel}")
+                text = chr(10).join(lines) + chr(10)
     try:
         sys.stdout.write(text)
         sys.stdout.flush()
@@ -511,13 +555,14 @@ def _emit(payload: dict[str, Any]) -> bool:
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     command = args[0] if args and args[0] in ("capture", "check") else "usage"
+    want_compact = "--compact" in args
     try:
-        cmd, target, snapshot, excluded_dirs, exclude_caches = _parse_cli(args)
+        cmd, target, snapshot, excluded_dirs, exclude_caches, compact = _parse_cli(args)
         if cmd == "capture":
             result = capture(target, snapshot, excluded_dirs=excluded_dirs, exclude_caches=exclude_caches)
         else:
             result = check(target, snapshot, excluded_dirs=excluded_dirs, exclude_caches=exclude_caches)
-        if not _emit(result):
+        if not _emit(result, compact=compact):
             return 2
         if cmd == "check" and result["changed"]:
             return 1
@@ -526,10 +571,10 @@ def main(argv: list[str] | None = None) -> int:
         error: dict[str, Any] = {"ok": False, "command": command, "error": exc.code}
         if exc.path is not None:
             error["path"] = exc.path
-        _emit(error)
+        _emit(error, compact=want_compact)
         return 2
     except Exception:
-        _emit({"ok": False, "command": command, "error": "internal_error"})
+        _emit({"ok": False, "command": command, "error": "internal_error"}, compact=want_compact)
         return 2
 
 

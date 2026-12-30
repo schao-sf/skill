@@ -1,7 +1,7 @@
 ---
 name: dsh-supervisor
-description: "用当前会话已选的模型和强度担任 Lead，做调研、设计、任务拆分、监督、Code Review 和验收，把代码实现、排查与测试交给独立上下文的 DeepSeek Worker。用户说 supervisor、主从协作、派给 DeepSeek、“我/你设计它来写”、Lead 监督验收、GPT 设计 DeepSeek 执行，或要开发、修复、重构、只做设计、审查现有修改、查看进度或继续 supervisor 任务时使用。默认 worker 为 deepseek-official/deepseek-v4.1-flash、reasoning effort max，可按用户明确要求覆盖；当前模型与 Worker 可以是同一模型。无需委派的小改直接做；不支持原生委派工具时不必加载，若已加载则先询问用户是否由当前模型直接执行。"
-compatibility: "面向提供原生 subagent 委派与模型路由的 DSH；Team 任务板可选。缺少委派工具时先告知用户并询问是否由当前主模型直接执行，不伪造调用或手写 HTTP/SSE。"
+description: "在 DSH 宿主内部用当前会话模型担任 Lead，做调研、设计、任务拆分、监督、Code Review 和验收，通过 DSH 原生 subagent 工具把实现、排查与测试交给独立上下文的 DeepSeek Worker。当用户在 DSH 宿主中明确提及 supervisor、主从协作、派给 DeepSeek、“我/你设计它来写”、Lead 监督验收，或在此主从模式下开发、修复、重构、审查、查看进度或继续任务时使用。默认 worker 为 deepseek-official/deepseek-v4.1-flash、reasoning effort max，可按用户明确要求覆盖。注意：仅适用于提供 list_subagent_models 等原生委派工具的 DSH 宿主；在 Antigravity 宿主中请勿加载本技能，必须改用 antigravity_supervisor_dsh 通过本机 headless 桥驱动 DeepSeek Worker。"
+compatibility: "仅面向提供原生 subagent 委派与模型路由的 DSH 宿主（Team 任务板可选）。若当前处于 Antigravity 宿主，请转用 antigravity_supervisor_dsh 技能；在其它缺少委派工具的环境中先告知用户并询问是否由当前主模型直接执行，不伪造调用。"
 metadata:
   version: "1.4.0"
   default-worker-provider: "deepseek-official"

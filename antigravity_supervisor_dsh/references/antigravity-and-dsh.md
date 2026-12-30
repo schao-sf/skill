@@ -1,44 +1,52 @@
-# Antigravity 宿主与 DSH Headless 桥接口契约
+# Antigravity 宿主与 DSH 双后端桥接口契约
 
-本文档记录 `antigravity_supervisor_dsh` 依赖的本机宿主环境与 CLI 契约；跨机器迁移或升级 DSH / Antigravity 后可通过 `python -X utf8 -B scripts/dsh_worker.py doctor` 快速复核。
+本文档记录 `antigravity_supervisor_dsh` 依赖的本机宿主环境、`headless` CLI 与 `dsh-task-inbox` HTTP+SSE 双后端契约；跨机器迁移或升级 DSH / Antigravity 后可通过 `python -X utf8 -B scripts/dsh_worker.py doctor` 快速复核。
 
 ## 1. 宿主分工与双技能边界
 
 - **Antigravity（Lead 宿主）**：保持当前会话模型与思考强度担任 Lead。全局技能目录 `~/.gemini/config/skills/antigravity_supervisor_dsh/` 与 `~/.agents/skills/` 均会被 Antigravity 发现加载。
-  - 在 Antigravity 中执行主从协作时**只使用 `antigravity_supervisor_dsh`**（通过终端调用 `dsh_worker.py`）；
+  - 在 Antigravity 中执行主从协作时**只使用 `antigravity_supervisor_dsh`**；
   - `~/.agents/skills/dsh-supervisor` 仅面向 DSH 桌面宿主内部的原生 `subagent` / `list_subagent_models` 工具，在 Antigravity 中不加载；
-  - Antigravity 自身的 `invoke_subagent` 工具启动的是 Antigravity 内部模型，**不能**用来代替 `dsh_worker.py`。
-- **DSH（Worker 宿主，`@deepseek-ai/dsh 0.4.0-rc.1`）**：每个任务启动独立 `--profile headless` 子进程，不监听端口、不侵入或修改用户桌面 DSH 会话配置。
+  - Antigravity 自身的 `invoke_subagent` 启动的是 Antigravity 内部模型，**不能**用来代替 `dsh_worker.py`。
 
-## 2. DSH 可执行文件、路由覆盖与凭据复用
+## 2. 双执行后端对比与切换
 
-- **真实入口**：`<DSH 安装目录>/DeepSeek Harness.exe` + 环境变量 `ELECTRON_RUN_AS_NODE=1` + 安装包内 `resources/app.asar/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js`（系统 `PATH` 上同名的 系统 `PATH` 上同名的 `dsh.exe` 是另一套工具，桥不会调用它；`.asar` 内部路径不能用常规 `Path.exists()` 探测，由子进程启动实证）。
-- **子进程调用形态**：
-
+### 2.1 `headless` 后端（默认）
+- **真实入口**：`<DSH 安装目录>/DeepSeek Harness.exe` + `ELECTRON_RUN_AS_NODE=1` + `resources/app.asar/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js`（忽略 `PATH` 上同名的 系统 `PATH` 上同名的 `dsh.exe`；`.asar` 内部路径不能用常规 `Path.exists()` 探测）。
+- **子进程形态**：
   ```text
   <DeepSeek Harness.exe> <bin.js> --profile headless --patch <run-dir>/worker.patch.yml --permission-mode <mode> --approval-policy never --json [--session-id <id>] -
   ```
+- **核心优势**：
+  - 每次生成独立 `worker.patch.yml`，强制锁定 `deepseek-official / deepseek-v4.1-flash / <effort>`（不修改 Desktop 配置、不落盘明文密钥），自动复用 Desktop 中 `llm-deepseek.baseURL` 与 `~/.dsh/.credentials.yaml`；
+  - 不需要 DSH Desktop GUI 打开，零插件依赖，自带同 `--session` 互斥锁（`<dsh-home>/.supervisor-locks/<sessionId>.lock`）。
 
-  任务契约经 `stdin`（`-`）UTF-8 传入，避免命令行转义截断。
-- **路由与档位映射**：
-  - 默认 / `default` / `strict` → `deepseek-official` / `deepseek-v4.1-flash` / `reasoningEffort: max`；
-  - 用户显式指定 `fast` → `low`；`auto` → Lead 按复杂度选 `low|high|max`（若直接传 `--effort auto` 给 CLI，只读默认 `high`、写模式默认 `max`）；具体 `off|low|high|max` 优先于别名。
-  - `--profile headless` 静态默认并非 `v4.1-flash + max`，且默认关闭凭据存储；桥每次在 `run-dir` 生成子进程专属 `worker.patch.yml`，写入目标 `model`、`reasoningEffort`、桌面 `profiles/desktop/cordis.patch.yml` 中 `llm-deepseek` 的合规 `baseURL`（若存在且未显式覆盖），并在 `~/.dsh/.credentials.yaml` 存在时设 `credentials.disabled: false`，**全程不读取、不落盘明文密钥**。
+### 2.2 `inbox` 后端（集成 `CJYLZS/dsh-task-inbox`）
+- **安装要求（DSH Desktop 插件侧）**：
+  - 本机 DSH `0.4.0-rc.1` 限制 `desktop` profile 仅由 Electron 应用插件管理器维护（`dsh plugin --profile desktop` 会提示 `profile "desktop" is managed exclusively by the Electron application`）。
+  - 在 DeepSeek Harness Desktop 打开 **插件管理（Plugin Manager）**，粘贴仓库地址 `https://github.com/CJYLZS/dsh-task-inbox` 安装并**重启 DSH Desktop**；加载后 `autoStart: true` 会自动监听 `127.0.0.1:<ephemeral>` 并写入 `~/.dsh/inbox/server.json`（可用 `/inbox status` / `/inbox on` / `/inbox off` 控制）。
+- **客户端集成**：本技能已内置零依赖客户端 `scripts/dsh-inbox.mjs`（需 Node.js ≥ 22.19），通过 `dsh_worker.py run --backend inbox` 或 `dsh_worker.py inbox <子命令>` 统一调用。
+- **能力与边界**：
+  - 支持 GUI 实时可见与接管、热会话复用、`--session <id> --compact` 历史压缩、`--checkpoint <sec>` 无硬超时进度探针、权限审批转发（`approve`/`reject`）、模型提问/方案评审转发（`answer`）、以及联动 `dsh-remote-development` 的 `--remote <machine>:/<path>`（SSH/WSL）。
+  - **路由注意**：`dsh-task-inbox` 继承 DSH Desktop 的当前默认路由（`profiles/desktop/cordis.patch.yml` 的 `agent-default-model`）。`doctor` 会主动比对并提示差异；`run --backend inbox` 结束后仍会对 `session.v4.jsonl.zstd` 做独立 `routeCheck`，若桌面默认路由与请求路由不符会返回 `route_mismatch`（仅用户明确授权时传 `--allow-desktop-route`）。
 
-## 3. NDJSON 事件流、时间窗口路由核验与摘要字段
+## 3. 实时进度、高密度输出与上下文遥测
 
-- **标准输出事件流（`events.ndjson`）**：
-  - `session`：含 `sessionId` 与 `cwd`（桥使用 `os.path.normcase(os.path.realpath(...))` 做 Windows 大小写及软链接归一比对 `cwdMatches`）。
-  - `status`：`turn_start` / `step_start` / `step_end`（含 `usage` 四类 Token 与 `totalTokens`）/ `turn_end`。
-  - `tool_call` / `tool_result`：`status="completed"` 仅表示工具调用返回，`status="error"` 时含 `error.code`（如只读模式下写文件触发 `FS_SANDBOX_DENIED`）。
-  - `final`：`reason.kind == "completed"` 且 `text` 为最终回复正文。注意：工具被沙箱拒绝后模型可能正常结束（`reason.kind="completed"`）但 `text` 为空；因此桥同时输出 `executionCompleted`（进程与路由完成）和 `deliverableReady`（进程路由完成 **且** `finalTextNonEmpty=true`），空回复默认返回退出码 `1`。
-- **本轮时间窗口路由核验（`routeCheck`）**：
-  - 会话日志位于 `$DSH_HOME/sessions/<workspace-slug>/<sessionId>/session.v4.jsonl.zstd`（本机 Python 已装 `zstandard`）。
-  - 每条 `request/header` 事件带毫秒时间戳 `time` 与 `data.header.config`（`provider / model / reasoningEffort`）。
-  - 桥在启动子进程前记录 `startedMs`，**仅提取 `event.time >= startedMs` 的本轮请求头**核验路由三态（`VERIFIED / MISMATCH / UNVERIFIED`），确保 `--session` 多轮续接或用户同意的返工换档不会被首轮历史记录误判 `MISMATCH`，也不会在续接轮未发请求时拿旧日志冒充 `VERIFIED`。
+- **实时进度探针（`status --run-dir <run>`）**：
+  - 增量解析正在写入的 `events.ndjson` 与 `process.json`，通过 OS PID 探测确认存活状态，输出 `elapsed`、`idle`、`phase`、`calls`、`steps`、`ctx` 及脱敏 `tools` 轨迹（仅提取白名单键 `path`/`file_path`/`command`/`pattern` 等 ≤40 字符线索，连续相同调用折叠为 `xN`）。
+- **高密度文本输出 + PowerShell 5.1 退出码防护**：
+  - Windows PowerShell 5.1 外层 `powershell.exe -Command` 会把所有非零退出码折叠为 `1`。
+  - `dsh_worker.py` 默认输出首行固定阶段词（`ok`/`done`/`running`/`checkpoint`/`approval`/`question`/`empty_answer`/`route_mismatch`/`timeout`/`session_busy`/`unreachable`/`error`/`cancel`/`verified`）+ 单行紧凑 `k=v` + `---` 后原文正文；加 `--json` 可无损取回单行紧凑 JSON。
+  - `baseline.py` 保留默认 JSON 兼容性，并新增 `--compact` 模式（首行固定 `captured`/`clean`/`changed`/`error`）。
+- **上下文水位与脏会话检测**：
+  - `scan_events()` 除统计总 `usage` 外，单独提取最后一步 `step_end` 的 `inputTokens + cacheReadTokens + cacheWriteTokens` 作为 `lastContextTokens`，结合 `contextWindow` 计算 `contextRatio`（渲染 `ctx=140k(14%)`），支撑 400k 上下文预算规则。
+  - 异常结束或取消时若 `toolCallCount == 0` 且存在 `sessionId`，标记 `sessionPolluted=true`，防止把残留悬空 prompt 的脏会话误续接。
+- **Prompt Wrapper 与 BOM / `TurnEndReason` 处理**：
+  - 任务文件以 `utf-8-sig` 读取（自动剥离 PowerShell 5.1 UTF-8 BOM）。
+  - 默认附加稳定尾缀 `[supervisor-runtime-rules]`（沙箱/ACL 错 fail-fast、Windows/WSL 路径转换、结构化摘要要求；`--no-wrap` 可关闭）。
+  - 显式区分 `completed`/`max-tokens`/`blocked`/`aborted`/`timeout`/`error` 并附带 `reasonHint`。
 
-## 4. 异步执行、超时进程树回收与基线降噪
+## 4. 本轮时间窗口路由核验与基线降噪
 
-- **Antigravity 终端调度**：Antigravity 的 `run_command` 最多同步等待 10 秒后自动后台化并在结束时推送系统通知；Lead 应设 `WaitMsBeforeAsync: 10000` 与合理的 `NotificationTimeoutSeconds`，后台化后结束回合等待唤醒。
-- **超时与取消**：`dsh_worker.py run` 默认 `--timeout-sec 900`；超时、中断或调用 `dsh_worker.py cancel --run-dir <run>` 时，在 Windows 上调用 `taskkill /F /T /PID` 清理整个子进程树并落盘 `process.json` / `summary.json`。
-- **基线缓存降噪**：`baseline.py` 除默认排除 `.git` 外，支持 `--exclude-caches`（排除 `__pycache__ / .pytest_cache / .mypy_cache / .ruff_cache / .hypothesis / *.pyc`）与 `--exclude-dir <目录名>`（如 `node_modules`、`.venv`），排除配置持久化在快照中供 `check` 自动复用。
+- **时间窗口路由核验**：`actual_route()` 从 `$DSH_HOME/sessions/<workspace-slug>/<sessionId>/session.v4.jsonl(.zstd)` 仅提取 `event.time >= startedMs` 的请求头，核验 `VERIFIED / MISMATCH / UNVERIFIED`；多轮续接或 `inbox` 经 `wait`/`approve`/`answer` 结束后均可用 `dsh_worker.py verify --run-dir <run>` 独立复核。
+- **超时回收与基线降噪**：`headless` 超时/取消时用 `taskkill /F /T /PID` 清理整个 Windows 进程树并记录 `--reason`、释放 session 锁；`baseline.py` 支持 `--exclude-caches` 与 `--exclude-dir`（持久化于快照中）及 `--compact`。
