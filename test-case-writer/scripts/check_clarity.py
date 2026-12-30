@@ -46,6 +46,10 @@ EXPECT_ACTION_REPEAT = re.compile(
 PRECOND_PROCEDURAL = re.compile(
     r"(?:^|[，,；;\s])先(?:新建|创建|新增|添加|删除|修改|编辑|配置|点击|进入|打开|登录并)|(?:执行完?|运行完?|依赖|参见|同)用例\s*[A-Za-z0-9_-]*"
 )
+PSEUDO_WIZARD_STEP = re.compile(
+    r"点击\s*(?:【(?:下一步|上一步|新增[^】]*|新建[^】]*|创建[^】]*|编辑[^】]*|修改[^】]*)】|(?:下一步|上一步))"
+    r"\s*[，,、]?\s*(?:查看|检查|观察)(?:当前)?(?:页面|界面|窗口|弹窗|弹框)(?:的)?(?:显示|展示|跳转|内容|情况)?\s*[。.；;]?$"
+)
 
 TITLE_VERB_PREFIX = re.compile(r"^(?:测试|验证|检查|核对)")
 TITLE_END_PUNCT = re.compile(r"[。！!；;？?]$")
@@ -134,6 +138,10 @@ def numbered_lines(value, field, extra_sep_re=None):
                     f"前置条件第{line_no}行疑似包含操作动作或跨用例依赖（如“先新建/执行用例…”），应改为静态现状条件并保持用例独立"
                 )
         elif field == "步骤":
+            if PSEUDO_WIZARD_STEP.search(content):
+                notes.append(
+                    f"步骤第{line_no}行疑似将向导切换/打开弹窗拆为“查看页面显示”过渡伪检查步；若非专门测试弹窗默认值或向导拦截，请将分步填写合并至【保存/提交】步骤"
+                )
             if not is_sub:
                 if child_counts.get(major_key, 0) == 0 and not has_check:
                     notes.append(
